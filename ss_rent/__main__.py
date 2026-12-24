@@ -169,6 +169,15 @@ def area_value(text):
     return float(match.group().replace(",", ".")) if match else None
 
 
+def messengers(text):
+    """«WhatsApp», «Viber» или оба, если хозяин пишет, что ими пользуется."""
+    found = []
+    for name, pattern in (("WhatsApp", r"whats\s?-?a[pр]+|ват+сап\w*|вотсап\w*|вац+ап\w*"), ("Viber", r"viber|вайбер\w*")):
+        if re.search(rf"(?<!\bнет )(?<!\bбез )(?<!\bnav )(?<!\bbez )\b(?:{pattern})\b(?!\s+(?:nav|нет)\b)", text, re.I):
+            found.append(name)
+    return " и ".join(found)
+
+
 def judge(raw):
     """(список, фраза, пояснение): список - ok / manual / rejected."""
     verdict = rooms.classify(raw["description"])
@@ -199,6 +208,7 @@ def build(current, work, geocoder, places=()):
             area=raw["area"], floor=raw["floor"], district=raw["district"], street=raw["street"],
             description=raw["description"], phrase=phrase, reason=reason,
             distance=distance, approximate=approximate, route_url=route_url, others=others,
+            ad_id=raw["id"], messengers=messengers(raw["description"]),
         ))
     return lists
 

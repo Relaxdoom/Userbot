@@ -20,36 +20,87 @@ class Ad:
     distance: float | None = None
     approximate: bool = False  # Nominatim нашёл только улицу или соседний корпус
     route_url: str = ""
+    ad_id: str = ""
+    messengers: str = ""  # «WhatsApp», если хозяин сам упомянул его в тексте
     others: list = field(default_factory=list)  # (км или None, ссылка на маршрут) до остальных мест
 
 
 CSS = """
-:root{color-scheme:light dark;--bg:#fff;--fg:#1c2024;--muted:#667;--line:#dde1e6;--head:#f4f6f8;--link:#0b62c4}
-@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#15181b;--fg:#e8eaed;--muted:#9aa3ad;--line:#30363d;--head:#1f2429;--link:#7ab7ff}}
+:root{color-scheme:light dark;--bg:#fff;--fg:#1c2024;--muted:#667;--line:#dde1e6;--head:#f4f6f8;--link:#0b62c4;--ok:#0b7a4b}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#15181b;--fg:#e8eaed;--muted:#9aa3ad;--line:#30363d;--head:#1f2429;--link:#7ab7ff;--ok:#5ccf98}}
 :root[data-theme=light]{color-scheme:light}
-:root[data-theme=dark]{color-scheme:dark;--bg:#15181b;--fg:#e8eaed;--muted:#9aa3ad;--line:#30363d;--head:#1f2429;--link:#7ab7ff}
-body{margin:0 auto;padding:16px;max-width:1200px;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif}
+:root[data-theme=dark]{color-scheme:dark;--bg:#15181b;--fg:#e8eaed;--muted:#9aa3ad;--line:#30363d;--head:#1f2429;--link:#7ab7ff;--ok:#5ccf98}
+body{margin:0 auto;padding:16px;max-width:1360px;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif}
 h1{font-size:22px;margin:0 0 4px}h2{font-size:18px;margin:28px 0 8px}p{color:var(--muted);margin:4px 0}
 a{color:var(--link)}.wrap{overflow-x:auto}table{border-collapse:collapse;width:100%}
 th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
 th{background:var(--head);white-space:nowrap}.num{white-space:nowrap;font-variant-numeric:tabular-nums}
-small{color:var(--muted)}td.phrase{min-width:200px}
+small{color:var(--muted)}.phrase{min-width:200px}
+[hidden]{display:none!important}
+.chat{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:150px}.chat small{flex-basis:100%}
+.chat input{width:150px;min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif}
+.chat a{display:inline-flex;align-items:center;min-height:44px;padding:0 14px;border-radius:10px;background:#0b7a4b;color:#fff;text-decoration:none}
+.chat .tag{color:var(--ok);font-weight:600}:focus-visible{outline:2px solid var(--link);outline-offset:2px}
 nav{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
 nav a{padding:10px 14px;border:1px solid var(--line);border-radius:10px;background:var(--head);text-decoration:none}
 @media(max-width:760px){
 thead{display:none}table,tbody,tr,td{display:block;width:auto}
 tr{border:1px solid var(--line);border-radius:10px;padding:8px 12px;margin:0 0 12px}
-td,td.phrase{display:grid;grid-template-columns:92px 1fr;gap:8px;min-width:0;padding:4px 0;border:0}
+td{display:grid;grid-template-columns:92px 1fr;gap:8px;padding:4px 0;border:0}.phrase{min-width:0}
 td::before{content:attr(data-label);color:var(--muted)}
 }
 """
+# Номер с ss.lv вставляет сам человек: сайт прячет его от программ. Номера остаются в браузере.
+SCRIPT = """
+{
+const KEY = 'ss-rent-phones';
+let phones = {};
+try { phones = JSON.parse(localStorage.getItem(KEY)) || {}; } catch {}
+
+// «27-73-12-34», «(+371) 27731234», «0037127731234» -> «37127731234»; неполный номер -> ''
+function toWhatsApp(value) {
+  const digits = value.replace(/\\D/g, '').replace(/^00/, '');
+  if (digits.startsWith('371')) return digits.length === 11 ? digits : '';
+  if (/^\\s*\\(?(\\+|00)/.test(value)) return digits.length >= 10 && digits.length <= 15 ? digits : '';
+  return digits.length === 8 ? '371' + digits : '';
+}
+
+function show(input) {
+  const number = toWhatsApp(input.value);
+  const [link, hint] = [input.parentNode.querySelector('a'), input.parentNode.querySelector('.hint')];
+  link.hidden = !number;
+  if (number) link.href = `https://wa.me/${number}?text=${encodeURIComponent(input.dataset.text)}`;
+  hint.hidden = Boolean(number) || !input.value.trim();
+}
+
+function restore() {
+  for (const input of document.querySelectorAll('.chat input')) {
+    input.value = phones[input.dataset.ad] || '';
+    show(input);
+  }
+}
+
+document.addEventListener('input', ({target}) => {
+  if (!target.matches('.chat input')) return;
+  if (target.value.trim()) phones[target.dataset.ad] = target.value;
+  else delete phones[target.dataset.ad];
+  show(target);
+  try { localStorage.setItem(KEY, JSON.stringify(phones)); } catch {}
+});
+restore();
+window.claude?.hot?.snapshot(() => ({phones}));
+window.claude?.hot?.ready?.(data => { if (data?.phones) { phones = {...phones, ...data.phones}; restore(); } });
+}
+"""
+
 ABOUT = ("Квартиры в аренду в Риге с сайта ss.lv: списки «Подходит» и «Проверить вручную» с ценой, площадью, этажом, "
-         "улицей, расстояниями, маршрутами и ссылками на объявления. На телефоне карточки, на компьютере таблица.")
+         "улицей, расстояниями, маршрутами и ссылками на объявления. В карточку можно вставить номер хозяина и открыть "
+         "чат в WhatsApp. На телефоне карточки, на компьютере таблица.")
 
 
 def headers(places):
     return ("Цена", "Комнаты", "Площадь", "Этаж", "Улица", "До работы", *(f"До {label}" for label, _ in places),
-            "Фраза про комнаты", "Ссылка")
+            "Фраза про комнаты", "Ссылка", "WhatsApp")
 
 
 def sort_key(ad):
@@ -66,6 +117,16 @@ def _distance(km, route_url, approximate):
     return text
 
 
+def _chat(ad):
+    where = f"{ad.street}, " if ad.street else ""
+    message = f"Здравствуйте! Ваше объявление на ss.lv ещё актуально? Квартира: {where}{ad.price} €/мес."
+    tag = f'<small class="tag">хозяин указал {escape(ad.messengers)}</small>' if ad.messengers else ""
+    return (f'{tag}<input type="tel" id="tel-{escape(ad.ad_id)}" data-ad="{escape(ad.ad_id)}" data-text="{escape(message)}" '
+            f'placeholder="номер с ss.lv" autocomplete="off" aria-label="Номер хозяина: {escape(where)}{ad.price} €">'
+            '<a hidden target="_blank" rel="noopener">Открыть чат</a>'
+            '<small class="hint" hidden>Нужен номер целиком: 8 цифр</small>')
+
+
 def _row(ad, labels):
     phrase = f"«{escape(ad.phrase)}»" if ad.phrase else ""
     if ad.reason:
@@ -79,9 +140,10 @@ def _row(ad, labels):
         *(("", _distance(km, url, ad.approximate)) for km, url in [(ad.distance, ad.route_url), *ad.others]),
         ("phrase", phrase or "—"),
         ("", f'<a href="{escape(ad.url)}" target="_blank" rel="noopener">открыть</a>'),
+        ("chat", _chat(ad)),
     )
     return "<tr>" + "".join(
-        f'<td class="{css}" data-label="{label}"><div>{html}</div></td>'
+        f'<td data-label="{label}"><div class="{css}">{html}</div></td>'
         for label, (css, html) in zip(labels, cells, strict=True)) + "</tr>"
 
 
@@ -110,7 +172,8 @@ def render(suitable, manual, work_name, places=(), collected_at=None):
         f"<style>{CSS}</style></head><body><h1>Аренда квартир в Риге</h1>"
         f"<p>{stamp}Сначала ближайшие к работе, расстояния по прямой.</p>{targets}"
         "<p>Знак ≈: точный дом не найден, расстояние до его улицы или соседнего корпуса.</p>"
+        "<p>Чтобы написать хозяину: «открыть», на ss.lv «Показать номер», вставьте номер в поле WhatsApp.</p>"
         f'<nav><a href="#ok">Подходит: {len(suitable)}</a><a href="#manual">Проверить вручную: {len(manual)}</a></nav>'
         f"{_table('ok', 'Подходит', suitable, labels)}{_table('manual', 'Проверить вручную', manual, labels)}"
-        "</body></html>\n"
+        f"<script>{SCRIPT}</script></body></html>\n"
     )
