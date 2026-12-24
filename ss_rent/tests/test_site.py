@@ -95,6 +95,20 @@ class ReportTest(unittest.TestCase):
         self.assertLess(html.index("&lt;b&gt;"), html.index("ДАЛЬШЕ"))
         self.assertIn("расстояние неизвестно", html)
 
+    def test_distances_to_other_places(self):
+        raw = {"url": "u", "price_text": "300 €/мес.", "rooms": 3, "area": "60", "floor": "2/5", "district": "центр",
+               "street": "Тестовая 1", "description": ""}
+        home, work, school = ({"lat": lat, "lon": 24, "name": "Rīga", "house_number": "1"} for lat in (56, 56.1, 57))
+        geocoder = mock.Mock()
+        geocoder.lookup.return_value = home
+        ad = app.build([raw], work, geocoder, [school])["ok"][0]
+        self.assertAlmostEqual(ad.distance, 11.1, delta=0.1)
+        self.assertAlmostEqual(ad.others[0][0], 111.2, delta=0.1)
+        self.assertIn("destination=57%2C24", ad.others[0][1])
+        html = report.render([ad], [], "Работа", [("Вуз", "адрес")], collected_at=1798095600)
+        self.assertIn('data-label="До Вуз"><div><span class="num">111,2 км</span>', html)
+        self.assertIn("Объявления собраны 24.12.2026 в 09:00", html)
+
 
 if __name__ == "__main__":
     unittest.main()

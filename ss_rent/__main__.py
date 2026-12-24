@@ -183,19 +183,22 @@ def judge(raw):
     return status, phrase, reason
 
 
-def build(current, work, geocoder):
+def build(current, work, geocoder, places=()):
+    """places: точки, до которых ещё нужны расстояния."""
     lists = {"ok": [], "manual": [], "rejected": []}
     for raw in current:
         status, phrase, reason = judge(raw)
         point, approximate = locate(geocoder, raw)
-        destination = f"{work['lat']},{work['lon']}"
         origin = f"{point['lat']},{point['lon']}" if point else f"{raw['street']}, Рига" if raw["street"] else ""
+        (distance, route_url), *others = [
+            (geo.distance_km(point, target) if point else None,
+             geo.transit_url(origin, f"{target['lat']},{target['lon']}") if origin else "")
+            for target in (work, *places)]
         lists[status].append(report.Ad(
             url=raw["url"], price=int(site.parse_monthly_price(raw["price_text"])), rooms=raw["rooms"],
             area=raw["area"], floor=raw["floor"], district=raw["district"], street=raw["street"],
             description=raw["description"], phrase=phrase, reason=reason,
-            distance=geo.distance_km(point, work) if point else None, approximate=approximate,
-            route_url=geo.transit_url(origin, destination) if origin else "",
+            distance=distance, approximate=approximate, route_url=route_url, others=others,
         ))
     return lists
 
@@ -221,7 +224,7 @@ def resolve_work(address, geocoder):
         if address:
             point = geocoder.lookup(address)
             if point:
-                save(CONFIG, {"work_address": address})
+                save(CONFIG, {**load(CONFIG, {}), "work_address": address})
                 if re.search(r"\d", address) and not point["house_number"]:
                     print("Внимание: найден не дом, а только улица работы.")
                 print(f"Работа: {point['name']}")
@@ -232,9 +235,33 @@ def resolve_work(address, geocoder):
         address = input("Адрес работы (улица, дом, город): ").strip()
 
 
+def resolve_places(options, geocoder):
+    """[(название, точка)] из --place и config.json. «Вуз=адрес» добавляет место, «Вуз=» убирает."""
+    config = load(CONFIG, {})
+    addresses = dict(config.get("places", {}))
+    for option in options:
+        label, separator, address = (part.strip() for part in option.partition("="))
+        if not label or not separator:
+            sys.exit(f'Место задаётся так: --place "Название=Улица 1, Rīga", а не «{option}»')
+        addresses[label] = address
+    addresses = {label: address for label, address in addresses.items() if address}
+    places = []
+    for label, address in addresses.items():
+        point = geocoder.lookup(address)
+        if point is None:
+            sys.exit(f"Адрес «{label}» не найден в OpenStreetMap: {address}")
+        print(f"{label}: {point['name']}")
+        places.append((label, point))
+    if options:
+        save(CONFIG, {**config, "places": addresses})
+    return places
+
+
 def main():
     parser = argparse.ArgumentParser(prog="python -m ss_rent", description="Аренда квартир в Риге с ss.lv")
     parser.add_argument("--work", help="адрес работы; запоминается в config.json")
+    parser.add_argument("--place", action="append", default=[], metavar="НАЗВАНИЕ=АДРЕС",
+                        help="ещё одно место для расстояний, можно несколько; запоминается")
     parser.add_argument("--collect-only", action="store_true", help="только собрать объявления")
     parser.add_argument("--report-only", action="store_true", help="пересобрать results.html без обхода сайта")
     parser.add_argument("--out", type=Path, default=HERE / "results.html")
@@ -243,6 +270,7 @@ def main():
     geocoder = geo.Geocoder(DATA / "geocode_cache.json")
     try:
         work = None if args.collect_only else resolve_work(args.work, geocoder)
+        places = [] if args.collect_only else resolve_places(args.place, geocoder)
         current = load(CURRENT, None) if args.report_only else collect(geocoder)
     except (RobotsForbidden, SiteBlocked) as error:
         sys.exit(f"СТОП: сайт не разрешает сбор. {error}\nОграничение не обхожу; уже скачанное сохранено в кэше.")
@@ -255,8 +283,10 @@ def main():
     if current is None:
         sys.exit("Нет сохранённых данных: сначала запустите без --report-only.")
 
-    lists = build(current, work, geocoder)
-    args.out.write_text(report.render(lists["ok"], lists["manual"], work["name"]), encoding="utf-8")
+    lists = build(current, work, geocoder, [point for _, point in places])
+    args.out.write_text(report.render(
+        lists["ok"], lists["manual"], work["name"], [(label, point["name"]) for label, point in places],
+        collected_at=CURRENT.stat().st_mtime), encoding="utf-8")
     print(f"\nПодходит: {len(lists['ok'])}, проверить вручную: {len(lists['manual'])}, "
           f"отсеяно (смежные/проходные): {len(lists['rejected'])}\nОтчёт: {args.out}")
     print_samples(lists)
