@@ -49,6 +49,7 @@ CASES = {
         "Neizolētas istabas",
         "Не агентство, комнаты проходные",
         "Istabas caurejamas",
+        "2 istabas: viena caurstaigama un viena izolēta",
         "одна комната изолированная, вторая проходная",
         "Izolēta guļamistaba + caurstaigājama viesistaba",
     ],

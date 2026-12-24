@@ -32,7 +32,7 @@ TOKEN_RE = re.compile(r"[cс]\s?/\s?[уyu]\b|[^\W_]+")
 ABBREV = {"комн", "ком", "к", "кв", "эт", "ул", "д", "т", "м", "ist", "dz", "dziv", "st", "m", "tel", "san", "сан"}
 
 ISO_RE = re.compile(r"^(не|ne)?(изолир\w*|раздельн\w*|отдельн\w*|обособлен\w*|izolet\w*|atsevisk\w*)$")
-PASS_RE = re.compile(r"^(не|ne)?(смежн\w*|проходн\w*|(?:cau\w*)?staig\w*jam\w*|caur(?:e|ie)jam\w*)$")
+PASS_RE = re.compile(r"^(не|ne)?(смежн\w*|проходн\w*|cau\w*staig\w*|staig\w*jam\w*|caur(?:e|ie)jam\w*)$")
 # Эти слова без существительного рядом всё равно говорят о комнатах.
 STANDALONE_RE = re.compile(r"^(не|ne)?(изолир|izolet|смежн|проходн|cau|staig)")
 
