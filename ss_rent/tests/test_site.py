@@ -1,0 +1,100 @@
+import unittest
+from unittest import mock
+
+from ss_rent import __main__ as app
+from ss_rent import geo, report, site
+from ss_rent.http_client import RobotsRules
+
+HEAD = '<tr id="head_line"><td colspan="3">Объявления дата</td>' + "".join(
+    f"<td>{c}</td>" for c in site.COLUMNS) + "</tr>"
+
+
+def row(ad_id, rooms, price, street="Тестовая 1"):
+    return (f'<tr id="tr_{ad_id}"><td></td><td></td><td><a class="am" href="/msg/ru/x/{ad_id}.html">t</a></td>'
+            f"<td>центр<br>{street}</td><td>{rooms}</td><td>50</td><td>2/5</td><td>Нов.</td><td>8 €</td>"
+            f"<td><span>{price}</span></td></tr>")
+
+
+def page(rows, next_href):
+    return (f'<table>{HEAD}{"".join(rows)}<tr id="tr_bnr_712"><td></td></tr></table>'
+            f'<a rel="next" href="{next_href}">Следующие</a>')
+
+
+class FakeClient:
+    def __init__(self, pages):
+        self.pages = pages
+
+    def get(self, url):
+        return self.pages[url], url
+
+
+class SiteTest(unittest.TestCase):
+    def test_price(self):
+        cases = {"450 €/мес.": 450, "1,250 €/мес.": 1250, "40 €/день": None, "69,200 €": None, "90 €/нед.": None}
+        for text, expected in cases.items():
+            self.assertEqual(site.parse_monthly_price(text), expected, text)
+
+    def test_filter(self):
+        def ad(price, rooms):
+            return app.matches({"price_text": price, "rooms": rooms})
+        self.assertTrue(ad("200 €/мес.", 2) and ad("400 €/мес.", 3))
+        for price, rooms in (("199 €/мес.", 2), ("401 €/мес.", 2), ("300 €/мес.", 1), ("300 €/мес.", 4),
+                             ("300 €/день", 2), ("300 €", 2), ("300 €/мес.", None)):
+            self.assertFalse(ad(price, rooms), (price, rooms))
+
+    def test_pagination_stops_after_last_page(self):
+        path = "/ru/real-estate/flats/riga/hand_over/"
+        client = FakeClient({
+            site.RENT_URL: page([row(1, 2, "300 €/мес."), row(2, "-", "300 €/мес.")], path + "page2.html"),
+            site.RENT_URL + "page2.html": page([row(2, 3, "300 €/мес."), row(3, 3, "300 €/мес.")], path),
+        })
+        self.assertEqual([a["id"] for a in site.iter_ads(client)], ["1", "2", "3"])
+
+    def test_changed_structure_is_an_error(self):
+        with self.assertRaises(site.StructureChanged):
+            site.parse_list("<html></html>", "x")
+
+    def test_robots_wildcards(self):
+        rules = RobotsRules("User-agent: Other\nDisallow: /\n\nUser-agent: *\nDisallow: /*/photo/\nDisallow: /go/\n")
+        self.assertTrue(rules.allowed("https://www.ss.lv/ru/flats/"))
+        self.assertFalse(rules.allowed("https://www.ss.lv/ru/flats/photo/"))
+        self.assertFalse(rules.allowed("https://www.ss.lv/go/1"))
+
+
+class GeoTest(unittest.TestCase):
+    def test_latvian_query(self):
+        cases = {"Viestura pr. 49": "Viestura prospekts 49, Rīga", "Dzelzavas 75": "Dzelzavas iela 75, Rīga",
+                 "Viestura pr. 33 k-1": "Viestura prospekts 33 k-1, Rīga", "Brīvības gatve 358": "Brīvības gatve 358, Rīga",
+                 "Prūšu 21/2": "Prūšu iela 21 k-2, Rīga", "Zolitūdes 36k. 2": "Zolitūdes iela 36 k-2, Rīga",
+                 "Čiekurkalna 4. šķ l. 24": "Čiekurkalna 4. šķērslīnija 24, Rīga",
+                 "Vecmīlgrāvja 1. l. 26": "Vecmīlgrāvja 1. līnija 26, Rīga", "Struktoru 4а": "Struktoru iela 4a, Rīga",
+                 "J. Vācieša 4": "Vācieša iela 4, Rīga", "Stabu 46/48": "Stabu iela 46/48, Rīga", "M. Nometņu 19": "Mazā Nometņu iela 19, Rīga"}
+        for street, expected in cases.items():
+            self.assertEqual(app.latvian_query(*app.split_street(street)), expected)
+
+    def test_other_house_is_not_accepted(self):
+        geocoder = mock.Mock()
+        geocoder.lookup.return_value = {"lat": 1, "lon": 2, "name": "Višķu iela, Rīga", "house_number": "14 k-1"}
+        self.assertIsNone(app.locate_russian(geocoder, "Вишкю 1"))
+        self.assertEqual(app.locate_latvian(geocoder, "Višķu 1"), (None, False))
+
+    def test_street_only_is_approximate(self):
+        geocoder = mock.Mock()
+        point = {"lat": 1, "lon": 2, "name": "Elvīras iela, Rīga", "house_number": None}
+        geocoder.lookup.return_value = point
+        self.assertEqual(app.locate_latvian(geocoder, "Elvīras 9c"), (point, True))
+
+    def test_distance(self):
+        self.assertAlmostEqual(geo.distance_km({"lat": 56, "lon": 24}, {"lat": 57, "lon": 24}), 111.2, delta=0.1)
+
+
+class ReportTest(unittest.TestCase):
+    def test_unknown_distance_goes_last_and_html_is_escaped(self):
+        ads = [report.Ad("u1", 300, 2, street="ДАЛЬШЕ"), report.Ad("u2", 300, 2, street="<b>", distance=2.0)]
+        html = report.render(ads, [], "Работа")
+        self.assertLess(html.index("&lt;b&gt;"), html.index("ДАЛЬШЕ"))
+        self.assertIn("расстояние неизвестно", html)
+
+
+if __name__ == "__main__":
+    unittest.main()
