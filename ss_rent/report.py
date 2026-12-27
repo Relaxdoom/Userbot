@@ -21,6 +21,7 @@ class Ad:
     approximate: bool = False  # Nominatim нашёл только улицу или соседний корпус
     route_url: str = ""
     ad_id: str = ""
+    first_seen: float = 0  # когда объявление появилось в списке (секунды Unix)
     messengers: str = ""  # «WhatsApp», если хозяин сам упомянул его в тексте
     others: list = field(default_factory=list)  # (км или None, ссылка на маршрут) до остальных мест
 
@@ -41,12 +42,15 @@ small{color:var(--muted)}.phrase{min-width:200px}
 .chat input{width:150px;min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif}
 .chat a{display:inline-flex;align-items:center;min-height:44px;padding:0 14px;border-radius:10px;background:#0b7a4b;color:#fff;text-decoration:none}
 .chat .tag{color:var(--ok);font-weight:600}:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+tr.group td{padding:14px 10px 8px;font-weight:600;border-bottom:1px solid var(--line)}
+.new{display:block;width:fit-content;margin-top:4px;padding:2px 8px;border-radius:8px;background:#0b7a4b;color:#fff;font-size:13px}
 nav{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
 nav a{padding:10px 14px;border:1px solid var(--line);border-radius:10px;background:var(--head);text-decoration:none}
 @media(max-width:760px){
 thead{display:none}table,tbody,tr,td{display:block;width:auto}
 tr{border:1px solid var(--line);border-radius:10px;padding:8px 12px;margin:0 0 12px}
 td{display:grid;grid-template-columns:92px 1fr;gap:8px;padding:4px 0;border:0}.phrase{min-width:0}
+.new{display:inline;margin:0 0 0 6px}tr.group{border:0;padding:0;margin:20px 0 8px}tr.group td{display:block;padding:0;border:0;font-size:17px}tr.group td::before{content:none}
 td::before{content:attr(data-label);color:var(--muted)}
 }
 """
@@ -127,12 +131,29 @@ def _chat(ad):
             '<small class="hint" hidden>Нужен номер целиком: 8 цифр</small>')
 
 
-def _row(ad, labels):
+def _groups(ads, collected_at):
+    """[(заголовок, объявления, новые ли)]: сначала найденные в последнем обходе, потом прежние по дням."""
+    if len({ad.first_seen for ad in ads} | {collected_at}) == 1:
+        return [("", sorted(ads, key=sort_key), False)]  # самый первый обход: всё одинаково новое
+    fresh = [ad for ad in ads if ad.first_seen == collected_at]
+    days = {}
+    for ad in sorted((ad for ad in ads if ad.first_seen != collected_at), key=lambda ad: -ad.first_seen):
+        days.setdefault(f"{_riga_time(ad.first_seen):%d.%m.%Y}", []).append(ad)
+    groups = [("Новые", fresh, True)] if fresh else []
+    groups += [(f"Добавлены {day}", old, False) for day, old in days.items()]
+    return [(f"{title}: {len(group)}", sorted(group, key=sort_key), new) for title, group, new in groups]
+
+
+def _riga_time(seconds):
+    return datetime.fromtimestamp(seconds, ZoneInfo("Europe/Riga"))
+
+
+def _row(ad, labels, new=False):
     phrase = f"«{escape(ad.phrase)}»" if ad.phrase else ""
     if ad.reason:
         phrase += f"{'<br>' if phrase else ''}<small>{escape(ad.reason)}</small>"
     cells = (
-        ("num", f"{ad.price} €/мес."),
+        ("num", f"{ad.price} €/мес." + ('<span class="new">новое</span>' if new else "")),
         ("", str(ad.rooms)),
         ("num", f"{escape(ad.area)} м²" if ad.area else "—"),
         ("num", escape(ad.floor) or "—"),
@@ -147,11 +168,14 @@ def _row(ad, labels):
         for label, (css, html) in zip(labels, cells, strict=True)) + "</tr>"
 
 
-def _table(anchor, title, ads, labels):
+def _table(anchor, title, ads, labels, collected_at):
     if not ads:
         return f'<h2 id="{anchor}">{escape(title)}: 0</h2><p>Ничего не найдено.</p>'
     head = "".join(f"<th>{h}</th>" for h in labels)
-    rows = "\n".join(_row(ad, labels) for ad in sorted(ads, key=sort_key))
+    rows = "\n".join(
+        (f'<tr class="group"><td colspan="{len(labels)}">{heading}</td></tr>\n' if heading else "")
+        + "\n".join(_row(ad, labels, new) for ad in group)
+        for heading, group, new in _groups(ads, collected_at))
     return (f"<h2 id=\"{anchor}\">{escape(title)}: {len(ads)}</h2><div class=\"wrap\"><table><thead><tr>{head}</tr></thead>"
             f"<tbody>\n{rows}\n</tbody></table></div>")
 
@@ -161,8 +185,12 @@ def render(suitable, manual, work_name, places=(), collected_at=None):
 
     collected_at: когда собраны объявления (секунды Unix), а не когда построен отчёт.
     """
-    collected = datetime.fromtimestamp(collected_at, ZoneInfo("Europe/Riga")) if collected_at else None
-    stamp = f"Объявления собраны {collected:%d.%m.%Y в %H:%M}. " if collected else ""
+    stamp = f"Обновлено {_riga_time(collected_at):%d.%m.%Y в %H:%M}. " if collected_at else ""
+    lists = [("ok", "Подходит", suitable), ("manual", "Проверить вручную", manual)]
+    links = []
+    for anchor, title, ads in lists:
+        new = sum(len(group) for _, group, is_new in _groups(ads, collected_at) if is_new)
+        links.append(f'<a href="#{anchor}">{title}: {len(ads)}{f", новых {new}" if new else ""}</a>')
     labels = [escape(h) for h in headers(places)]
     targets = "".join(f"<p>{escape(label)}: {escape(name)}</p>" for label, name in [("Работа", work_name), *places])
     return (
@@ -170,10 +198,10 @@ def render(suitable, manual, work_name, places=(), collected_at=None):
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f'<title>Аренда квартир в Риге</title><meta name="claude:search" content="{ABOUT}">'
         f"<style>{CSS}</style></head><body><h1>Аренда квартир в Риге</h1>"
-        f"<p>{stamp}Сначала ближайшие к работе, расстояния по прямой.</p>{targets}"
+        f"<p>{stamp}Сверху новые, дальше прежние; в каждой группе сначала ближайшие к работе. Расстояния по прямой.</p>{targets}"
         "<p>Знак ≈: точный дом не найден, расстояние до его улицы или соседнего корпуса.</p>"
         "<p>Чтобы написать хозяину: «открыть», на ss.lv «Показать номер», вставьте номер в поле WhatsApp.</p>"
-        f'<nav><a href="#ok">Подходит: {len(suitable)}</a><a href="#manual">Проверить вручную: {len(manual)}</a></nav>'
-        f"{_table('ok', 'Подходит', suitable, labels)}{_table('manual', 'Проверить вручную', manual, labels)}"
+        f"<nav>{''.join(links)}</nav>"
+        f"{''.join(_table(anchor, title, ads, labels, collected_at) for anchor, title, ads in lists)}"
         f"<script>{SCRIPT}</script></body></html>\n"
     )

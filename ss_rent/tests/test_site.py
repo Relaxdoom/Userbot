@@ -95,6 +95,31 @@ class ReportTest(unittest.TestCase):
         self.assertLess(html.index("&lt;b&gt;"), html.index("ДАЛЬШЕ"))
         self.assertIn("расстояние неизвестно", html)
 
+    def test_merge_keeps_old_until_removed_from_site(self):
+        previous = {"collected_at": 1, "ads": [{"id": i, "first_seen": 1} for i in ("old", "hidden", "removed")]}
+        result = app.merge(previous, [{"id": "new"}, {"id": "old"}], 5, lambda ad: ad["id"] == "hidden")
+        self.assertEqual({ad["id"]: ad["first_seen"] for ad in result["ads"]}, {"new": 5, "old": 1, "hidden": 1})
+        self.assertEqual(result["collected_at"], 5)
+
+    def test_published(self):
+        table = '<table class="contacts_table"><tr><td>{}</td></tr></table>'
+        self.assertTrue(site.is_published(table.format("Телефон: (+371) 20-00-***")))
+        self.assertFalse(site.is_published(table.format("Место: Рига")))
+
+    def test_new_ads_go_first(self):
+        day = 1798095600
+        ads = [report.Ad("u", 300, 2, street="СТАРОЕ", distance=1.0, first_seen=day),
+               report.Ad("u", 300, 2, street="НОВОЕ", distance=9.0, first_seen=day + 3 * 86400)]
+        html = report.render(ads, [], "Работа", collected_at=day + 3 * 86400)
+        order = [html.index(x) for x in (">Новые: 1<", "<div class=\"\">НОВОЕ", ">Добавлены 24.12.2026: 1<", "<div class=\"\">СТАРОЕ")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("Подходит: 2, новых 1", html)
+        self.assertEqual(html.count('class="new">новое'), 1)
+
+    def test_first_run_has_no_new_label(self):
+        html = report.render([report.Ad("u", 300, 2, first_seen=5)], [], "Работа", collected_at=5)
+        self.assertNotIn(">Новые", html)
+
     def test_messengers(self):
         cases = {"Lūdzu, rakstiet WhatsApp.": "WhatsApp", "лучше пишите на whatsapр": "WhatsApp", "Ватсап, Viber": "WhatsApp и Viber",
                  "WhatsApp нет, только звонки": "", "Без WhatsApp": "", "Звоните": ""}
@@ -110,18 +135,18 @@ class ReportTest(unittest.TestCase):
         self.assertNotIn("wa.me/371", html)
 
     def test_distances_to_other_places(self):
-        raw = {"id": "1", "url": "u", "price_text": "300 €/мес.", "rooms": 3, "area": "60", "floor": "2/5", "district": "центр",
+        raw = {"id": "1", "first_seen": 0, "url": "u", "price_text": "300 €/мес.", "rooms": 3, "area": "60", "floor": "2/5", "district": "центр",
                "street": "Тестовая 1", "description": ""}
         home, work, school = ({"lat": lat, "lon": 24, "name": "Rīga", "house_number": "1"} for lat in (56, 56.1, 57))
         geocoder = mock.Mock()
         geocoder.lookup.return_value = home
-        ad = app.build([raw], work, geocoder, [school])["ok"][0]
+        ad = app.build({"ads": [raw]}, work, geocoder, [school])["ok"][0]
         self.assertAlmostEqual(ad.distance, 11.1, delta=0.1)
         self.assertAlmostEqual(ad.others[0][0], 111.2, delta=0.1)
         self.assertIn("destination=57%2C24", ad.others[0][1])
         html = report.render([ad], [], "Работа", [("Вуз", "адрес")], collected_at=1798095600)
         self.assertIn('data-label="До Вуз"><div class=""><span class="num">111,2 км</span>', html)
-        self.assertIn("Объявления собраны 24.12.2026 в 09:00", html)
+        self.assertIn("Обновлено 24.12.2026 в 09:00", html)
 
 
 if __name__ == "__main__":

@@ -86,6 +86,12 @@ def _field(soup, number):
     return re.sub(r"\s*\[.*?\]\s*$", "", cell.get_text(" ", strip=True))
 
 
+def is_published(html):
+    """Не снято ли объявление. Страница снятого ещё долго открывается, но контактов хозяина на ней уже нет."""
+    contacts = BeautifulSoup(html, "lxml").select(".contacts_table")
+    return any(re.search(r"Телефон:|E-mail:", block.get_text(" ")) for block in contacts)
+
+
 def parse_ad(html):
     """Текст и параметры объявления; None, если на странице его нет."""
     soup = BeautifulSoup(html, "lxml")

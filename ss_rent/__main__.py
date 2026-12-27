@@ -3,6 +3,7 @@ import argparse
 import json
 import re
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -15,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 DATA = HERE / "data"
 CONFIG = HERE / "config.json"
 ADS_CACHE = DATA / "ads_cache.json"  # тексты объявлений: на ss.lv их нельзя менять после публикации (п. 6.1)
-CURRENT = DATA / "current.json"  # что подошло по цене и комнатам в последнем обходе
+CURRENT = DATA / "current.json"  # что подошло по цене и комнатам и ещё не снято с сайта
 
 PRICE_MIN, PRICE_MAX = 200, 400
 ROOMS = (2, 3)
@@ -114,6 +115,34 @@ def locate(geocoder, ad):
     return locate_latvian(geocoder, ad["street_lv"]) if ad.get("street_lv") else (None, False)
 
 
+def load_current():
+    """{"collected_at": время обхода, "ads": [...]}, у каждого объявления first_seen - когда оно появилось в списке."""
+    data = load(CURRENT, None)
+    if isinstance(data, list):  # старый формат: без дат
+        stamp = CURRENT.stat().st_mtime
+        data = {"collected_at": stamp, "ads": [{**ad, "first_seen": stamp} for ad in data]}
+    return data
+
+
+def merge(previous, fresh, now, still_published):
+    """Новые получают дату now, прежние хранят свою. Пропавшее из списка убираем, только если оно снято на сайте."""
+    known = {ad["id"]: ad for ad in previous["ads"]} if previous else {}
+    ads = [{**ad, "first_seen": known.get(ad["id"], {}).get("first_seen", now)} for ad in fresh]
+    listed = {ad["id"] for ad in fresh}
+    missing = [ad for ad in known.values() if ad["id"] not in listed]
+    kept = [ad for ad in missing if still_published(ad)]
+    if previous:
+        print(f"Новых: {len(listed - known.keys())}, снято с сайта: {len(missing) - len(kept)}", flush=True)
+    return {"collected_at": now, "ads": ads + kept}
+
+
+def still_published(client):
+    def check(ad):
+        html, _ = client.get(ad["url"])
+        return bool(html) and site.is_published(html)
+    return check
+
+
 # --- сбор -------------------------------------------------------------------
 
 def matches(ad):
@@ -122,7 +151,7 @@ def matches(ad):
 
 
 def collect(geocoder):
-    client = PoliteClient(site.BASE_URL)
+    client, started = PoliteClient(site.BASE_URL), time.time()
     found, total = [], 0
     for ad in site.iter_ads(client, lambda page, n: print(f"  страница {page}: {n}", flush=True)):
         total += 1
@@ -157,6 +186,7 @@ def collect(geocoder):
             details["street_lv"] = lv["street"] if lv else ""
             save(ADS_CACHE, cache)
         current.append({**ad, **details})
+    current = merge(load_current(), current, started, still_published(client))
     save(CURRENT, current)
     print(f"Запросов к ss.lv: {client.requests_made}", flush=True)
     return current
@@ -195,7 +225,7 @@ def judge(raw):
 def build(current, work, geocoder, places=()):
     """places: точки, до которых ещё нужны расстояния."""
     lists = {"ok": [], "manual": [], "rejected": []}
-    for raw in current:
+    for raw in current["ads"]:
         status, phrase, reason = judge(raw)
         point, approximate = locate(geocoder, raw)
         origin = f"{point['lat']},{point['lon']}" if point else f"{raw['street']}, Рига" if raw["street"] else ""
@@ -209,6 +239,7 @@ def build(current, work, geocoder, places=()):
             description=raw["description"], phrase=phrase, reason=reason,
             distance=distance, approximate=approximate, route_url=route_url, others=others,
             ad_id=raw["id"], messengers=messengers(raw["description"]),
+            first_seen=raw["first_seen"],
         ))
     return lists
 
@@ -281,7 +312,7 @@ def main():
     try:
         work = None if args.collect_only else resolve_work(args.work, geocoder)
         places = [] if args.collect_only else resolve_places(args.place, geocoder)
-        current = load(CURRENT, None) if args.report_only else collect(geocoder)
+        current = load_current() if args.report_only else collect(geocoder)
     except (RobotsForbidden, SiteBlocked) as error:
         sys.exit(f"СТОП: сайт не разрешает сбор. {error}\nОграничение не обхожу; уже скачанное сохранено в кэше.")
     except site.StructureChanged as error:
@@ -296,7 +327,7 @@ def main():
     lists = build(current, work, geocoder, [point for _, point in places])
     args.out.write_text(report.render(
         lists["ok"], lists["manual"], work["name"], [(label, point["name"]) for label, point in places],
-        collected_at=CURRENT.stat().st_mtime), encoding="utf-8")
+        collected_at=current["collected_at"]), encoding="utf-8")
     print(f"\nПодходит: {len(lists['ok'])}, проверить вручную: {len(lists['manual'])}, "
           f"отсеяно (смежные/проходные): {len(lists['rejected'])}\nОтчёт: {args.out}")
     print_samples(lists)
